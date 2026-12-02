@@ -18,6 +18,15 @@
 
 use pipewire::spa::{self, pod::deserialize::*, utils::Fraction};
 
+// Hack: Deserialization of structs panics if there are fields in the struct pod which have
+// not been deserialized, which can happen if a PipeWire update adds fields to a struct.
+fn ignore_unknown_struct_fields<'de>(
+    struct_deserializer: &mut StructPodDeserializer<'de>,
+) -> Result<(), DeserializeError<&'de [u8]>> {
+    while let Some(_) = struct_deserializer.deserialize_field::<spa::pod::Value>()? {}
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct Info {
     pub counter: i64,
@@ -44,7 +53,7 @@ impl<'de> PodDeserialize<'de> for Info {
                 &self,
                 struct_deserializer: &mut StructPodDeserializer<'de>,
             ) -> Result<Self::Value, DeserializeError<&'de [u8]>> {
-                Ok(Info {
+                let val = Ok(Info {
                     counter: struct_deserializer
                         .deserialize_field()?
                         .ok_or(DeserializeError::InvalidType)?,
@@ -60,7 +69,11 @@ impl<'de> PodDeserialize<'de> for Info {
                     xrun_count: struct_deserializer
                         .deserialize_field()?
                         .ok_or(DeserializeError::InvalidType)?,
-                })
+                });
+
+                ignore_unknown_struct_fields(struct_deserializer)?;
+
+                val
             }
         }
 
@@ -102,7 +115,7 @@ impl<'de> PodDeserialize<'de> for Clock {
                 &self,
                 struct_deserializer: &mut StructPodDeserializer<'de>,
             ) -> Result<Self::Value, DeserializeError<&'de [u8]>> {
-                Ok(Clock {
+                let val = Ok(Clock {
                     flags: struct_deserializer
                         .deserialize_field()?
                         .ok_or(DeserializeError::InvalidType)?,
@@ -136,7 +149,11 @@ impl<'de> PodDeserialize<'de> for Clock {
                     transport_state: struct_deserializer.deserialize_field()?,
                     cycle: struct_deserializer.deserialize_field()?,
                     xrun_duration: struct_deserializer.deserialize_field()?,
-                })
+                });
+
+                ignore_unknown_struct_fields(struct_deserializer)?;
+
+                val
             }
         }
 
@@ -155,6 +172,8 @@ pub struct NodeBlock {
     pub status: i32,
     pub latency: Fraction,
     pub xrun_count: Option<i32>, // Since https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/2d253de359b080701601c491442373bf148bbbde
+    pub pending: Option<i32>, // Since https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/42806242a16ba42c5e3356799ffb9a1022578e73
+    pub required: Option<i32>, // Since https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/42806242a16ba42c5e3356799ffb9a1022578e73
 }
 
 impl<'de> PodDeserialize<'de> for NodeBlock {
@@ -174,7 +193,7 @@ impl<'de> PodDeserialize<'de> for NodeBlock {
                 &self,
                 struct_deserializer: &mut StructPodDeserializer<'de>,
             ) -> Result<Self::Value, DeserializeError<&'de [u8]>> {
-                Ok(NodeBlock {
+                let val = Ok(NodeBlock {
                     id: struct_deserializer
                         .deserialize_field()?
                         .ok_or(DeserializeError::InvalidType)?,
@@ -200,7 +219,13 @@ impl<'de> PodDeserialize<'de> for NodeBlock {
                         .deserialize_field()?
                         .ok_or(DeserializeError::InvalidType)?,
                     xrun_count: struct_deserializer.deserialize_field()?,
-                })
+                    pending: struct_deserializer.deserialize_field()?,
+                    required: struct_deserializer.deserialize_field()?,
+                });
+
+                ignore_unknown_struct_fields(struct_deserializer)?;
+
+                val
             }
         }
 
@@ -327,6 +352,18 @@ impl<'de> PodDeserialize<'de> for Profiling {
                                 },
                             )?,
                             xrun_count: v.next().and_then(|v| {
+                                let spa::pod::Value::Int(v) = v else {
+                                    return None;
+                                };
+                                Some(v)
+                            }),
+                            pending: v.next().and_then(|v| {
+                                let spa::pod::Value::Int(v) = v else {
+                                    return None;
+                                };
+                                Some(v)
+                            }),
+                            required: v.next().and_then(|v| {
                                 let spa::pod::Value::Int(v) = v else {
                                     return None;
                                 };
